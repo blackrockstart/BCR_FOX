@@ -1,5 +1,7 @@
 package com.chiller3.bcr
 
+import android.media.AudioRecordingConfiguration
+import android.os.Build
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -21,6 +23,32 @@ class VoipMonitorService : Service(), RecorderThread.OnRecordingCompletedListene
     private lateinit var prefs: Preferences
     private lateinit var notifications: Notifications
     private var activeRecorder: RecorderThread? = null
+
+     private var lastClientCount = 0
+
+ private val recordingCallback = object : AudioManager.AudioRecordingCallback() {
+     override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+         val externalCount = configs.size
+         if (audioManager.mode == AudioManager.MODE_IN_COMMUNICATION &&
+             activeRecorder != null &&
+             externalCount > lastClientCount
+         ) {
+             Log.i(TAG, "VoIP app opened mic ($lastClientCount -> $externalCount), restarting capture")
+             handler.post {
+                 if (activeRecorder != null) {
+                     stopVoipRecording()
+                     handler.postDelayed({
+                         if (audioManager.mode == AudioManager.MODE_IN_COMMUNICATION && activeRecorder == null) {
+                             startVoipRecording()
+                         }
+                     }, 300L)
+                 }
+             }
+         }
+         lastClientCount = externalCount
+     }
+ }
+
 
     private val checkRunnable = object : Runnable {
         override fun run() {
