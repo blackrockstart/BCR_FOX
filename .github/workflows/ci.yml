@@ -1,4 +1,7 @@
-name: Build project
+      - name: Build Magisk Zip
+        run: ./gradlew --no-daemon --stacktrace zipDebug
+
+
 
 on:
   push:
