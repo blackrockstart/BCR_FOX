@@ -19,8 +19,7 @@ import android.util.Log
 import com.chiller3.bcr.output.OutputFile
 
 class VoipMonitorService : Service(),
-    RecorderThread.OnRecordingCompletedListener,
-    RecorderThread.OnRecordingStateChangedListener {
+    RecorderThread.OnRecordingCompletedListener {
 
     companion object {
         private const val TAG = "VoipMonitorService"
@@ -194,9 +193,6 @@ class VoipMonitorService : Service(),
         }
     }
 
-    override fun onRecordingStateChanged(thread: RecorderThread) {
-        // No-op for VoIP
-    }
 
     override fun onRecordingCompleted(
         thread: RecorderThread,
