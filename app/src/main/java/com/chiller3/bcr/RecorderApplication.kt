@@ -7,6 +7,7 @@ package com.chiller3.bcr
 
 import android.app.Application
 import android.content.Intent
+import android.os.UserManager
 import android.util.Log
 import androidx.core.net.toFile
 import com.chiller3.bcr.output.OutputDirUtils
@@ -49,7 +50,8 @@ class RecorderApplication : Application() {
         prefs.migrateAudioSource()
         prefs.migrateRecordRules()
 
-        if (Permissions.haveRequired(this)) {
+        val userManager = getSystemService(UserManager::class.java)
+        if (userManager?.isUserUnlocked == true && Permissions.haveRequired(this)) {
             try {
                 startForegroundService(Intent(this, VoipMonitorService::class.java))
             } catch (e: Exception) {
