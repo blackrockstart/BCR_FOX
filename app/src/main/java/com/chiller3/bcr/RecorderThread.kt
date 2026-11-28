@@ -511,7 +511,7 @@ class RecorderThread(
         val metadataPath = audioPath.copy(
             value = audioPath.value.dropLast(1) + "${audioPath.value.last()}.json",
         )
-        val metadataFile = dirUtils.createFileInDefaultDir(metadataPath.value, "application/json")
+        val metadataFile = dirUtils.createFileInDefaultDir(metadataPath.value, MIME_METADATA)
 
         try {
             val metadata = callMetadataCollector.callMetadata.copy(
@@ -532,7 +532,7 @@ class RecorderThread(
                 it.write(serialized.toByteArray())
             } ?: throw IOException("Failed to open metadata file at ${metadataFile.uri}")
 
-            return dirUtils.moveToOutputDir(metadataFile, metadataPath.value, "application/json")
+            return dirUtils.moveToOutputDir(metadataFile, metadataPath.value, MIME_METADATA)
         } catch (e: Exception) {
             Log.w(tag, "Failed to write metadata file", e)
             dirUtils.tryDelete(metadataFile)
@@ -583,5 +583,6 @@ class RecorderThread(
     companion object {
         private val nextThreadNum = AtomicInteger(1)
         const val MIME_LOGCAT = "text/plain"
+        const val MIME_METADATA = "application/json"
     }
 }
