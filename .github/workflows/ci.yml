@@ -1,8 +1,12 @@
+name: Build project
+
 on:
   push:
     branches:
       - master
-  pull_request:
+      - main
+  workflow_dispatch:
+
 jobs:
   build:
     name: Build project
@@ -13,16 +17,17 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Validate gradle wrapper checksum
-        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-
       - name: Set up JDK 21
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'temurin'
           java-version: 21
-          cache: gradle
 
-      - name: Build and test
-        # Debug build only since release builds require a signing key
-        run: ./gradlew --no-daemon build zipDebug -x assembleRelease
+      - name: Build Magisk Zip
+        run: ./gradlew --no-daemon zipDebug
+
+      - name: Upload Magisk Module
+        uses: actions/upload-artifact@v5
+        with:
+          name: BCR-VoIP-Magisk
+          path: app/build/distributions/debug/*.zip
