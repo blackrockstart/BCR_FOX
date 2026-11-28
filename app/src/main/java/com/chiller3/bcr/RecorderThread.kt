@@ -42,6 +42,7 @@ import com.chiller3.bcr.rule.RecordRule
 import kotlinx.serialization.json.Json
 import java.nio.ByteBuffer
 import java.time.Duration
+import java.time.LocalDateTime
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicReference
@@ -49,10 +50,6 @@ import kotlin.math.max
 import kotlin.math.min
 import android.os.Process as AndroidProcess
 
-/**
- * Captures call audio and encodes it into an output file in the user's selected directory or the
- * fallback/default directory.
- */
 class RecorderThread(
     private val context: Context,
     private val listener: OnRecordingCompletedListener,
@@ -69,7 +66,6 @@ class RecorderThread(
         COMPLETED,
     }
 
-    // Thread state
     @Volatile var state = State.NOT_STARTED
         private set
     @Volatile private var isCancelled = false
@@ -102,7 +98,6 @@ class RecorderThread(
         }
     }
 
-    // Pause state
     @Volatile var isPaused = false
         set(value) {
             field = value
@@ -111,30 +106,12 @@ class RecorderThread(
             listener.onRecordingStateChanged(this)
         }
 
-    // Holding state
     @Volatile var isHolding = false
         set(value) {
             field = value
             Log.d(tag, "Holding state updated: $value")
 
             listener.onRecordingStateChanged(this)
-        }
-
-    // Filename
-    private val callMetadataCollector = parentCall?.let { CallMetadataCollector(context, it) }
-    private val outputFilenameGenerator = OutputFilenameGenerator(context)
-    private val dirUtils = OutputDirUtils(context, outputFilenameGenerator.redactor)
-    private val voipStartTime = ZonedDateTime.now()
-    private val voipFilename: String by lazy {
-        val ts = voipStartTime.format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss.SSS"))
-        "${ts}_voip.${format.fileExtension}"
-    }
-
-    val outputPath: OutputPath
-        get() = if (callMetadataCollector != null) {
-            outputFilenameGenerator.generate(callMetadataCollector.callMetadata)
-        } else {
-            OutputPath(listOf(voipFilename), voipFilename)
         }
 
     private val minDuration: Int
@@ -144,15 +121,28 @@ class RecorderThread(
     private val formatParam: UInt?
     private val sampleRate: UInt
 
+    // Sources
+    private val sources: Array<Int>
+
+    // Filename
+    private val callMetadataCollector = parentCall?.let { CallMetadataCollector(context, it) }
+    private val outputFilenameGenerator = OutputFilenameGenerator(context)
+    private val dirUtils = OutputDirUtils(context, outputFilenameGenerator.redactor)
+    private val voipOutputPath: OutputPath
+
+    val outputPath: OutputPath
+        get() = if (callMetadataCollector != null) {
+            outputFilenameGenerator.generate(callMetadataCollector.callMetadata)
+        } else {
+            voipOutputPath
+        }
+
     // Logging
     private lateinit var logcatPath: OutputPath
     private lateinit var logcatFile: DocumentFile
     private lateinit var logcatProcess: Process
 
     private var wallBeginNanos = 0L
-
-    // Sources
-    private val sources: Array<Int>
 
     init {
         Log.i(tag, "Created thread for call: $parentCall (isVoip=$isVoip)")
@@ -169,6 +159,10 @@ class RecorderThread(
         } else {
             savedFormat.audioSource.sources
         }
+
+        val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss.SSS"))
+        val voipFilename = "${timestamp}_voip"
+        voipOutputPath = OutputPath(listOf(voipFilename), voipFilename)
     }
 
     fun onCallDetailsChanged(call: Call, details: Call.Details) {
@@ -181,14 +175,10 @@ class RecorderThread(
             return
         }
 
-        if (isVoip || parentCall == null) {
+        if (isVoip || parentCall == null || callMetadataCollector == null) {
             keepRecordingCompareAndSet(
                 null,
-                if (minDuration > 0) {
-                    KeepState.DISCARD_TOO_SHORT
-                } else {
-                    KeepState.KEEP
-                },
+                if (minDuration > 0) KeepState.DISCARD_TOO_SHORT else KeepState.KEEP,
             )
             isPaused = false
             listener.onRecordingStateChanged(this)
@@ -208,7 +198,7 @@ class RecorderThread(
         Log.i(tag, "Evaluating record rules for ${numbers.size} phone number(s)")
 
         val rules = prefs.recordRules ?: Preferences.DEFAULT_RECORD_RULES
-        val metadata = callMetadataCollector!!.callMetadata
+        val metadata = callMetadataCollector.callMetadata
 
         val action = try {
             RecordRule.evaluate(context, rules, numbers, metadata.direction, metadata.simSlot)
@@ -440,8 +430,12 @@ class RecorderThread(
     }
 
     private fun writeMetadataFile(path: List<String>, recordingInfo: RecordingInfo?): OutputFile? {
-        if (callMetadataCollector == null || !prefs.writeMetadata) {
-            Log.i(tag, "Metadata writing is disabled or VoIP call")
+        if (callMetadataCollector == null) {
+            return null
+        }
+
+        if (!prefs.writeMetadata) {
+            Log.i(tag, "Metadata writing is disabled")
             return null
         }
 
@@ -519,7 +513,7 @@ class RecorderThread(
         Log.i(tag, "Retention period is $retention")
 
         val potentiallyEmptyDirs = mutableListOf<Pair<DocumentFile, List<String>>>()
-        val referenceTimestamp = callMetadataCollector?.callMetadata?.timestamp ?: voipStartTime
+        val referenceTimestamp = callMetadataCollector?.callMetadata?.timestamp ?: ZonedDateTime.now()
 
         for ((item, itemPath) in directory.listFilesWithPathsRecursively()) {
             if (item.isDirectory) {
