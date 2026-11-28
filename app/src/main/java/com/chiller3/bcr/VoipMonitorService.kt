@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2026 Custom Fork
+ * SPDX-FileCopyrightText: 2022-2026 Andrew Gunnerson
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
@@ -36,6 +36,13 @@ class VoipMonitorService : Service(), RecorderThread.OnRecordingCompletedListene
 
     override fun onCreate() {
         super.onCreate()
+
+        if (!Permissions.haveRequired(this)) {
+            Log.w(TAG, "Required permissions not granted yet, stopping VoipMonitorService")
+            stopSelf()
+            return
+        }
+
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         prefs = Preferences(this)
         notifications = Notifications(this)
@@ -43,6 +50,10 @@ class VoipMonitorService : Service(), RecorderThread.OnRecordingCompletedListene
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!Permissions.haveRequired(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         return START_STICKY
     }
 
@@ -60,15 +71,21 @@ class VoipMonitorService : Service(), RecorderThread.OnRecordingCompletedListene
     }
 
     private fun startVoipRecording() {
-        val recorder = RecorderThread(this, this, parentCall = null, isVoip = true)
-        activeRecorder = recorder
-        val notification = notifications.createPersistentNotification(
-            R.string.notification_recording_in_progress,
-            "VoIP Call Recording",
-            emptyList()
-        )
-        startForeground(NOTIFICATION_ID, notification)
-        recorder.start()
+        try {
+            val recorder = RecorderThread(this, this, parentCall = null, isVoip = true)
+            activeRecorder = recorder
+            val notification = notifications.createPersistentNotification(
+                R.string.notification_recording_in_progress,
+                "VoIP Call Recording",
+                emptyList()
+            )
+            startForeground(NOTIFICATION_ID, notification)
+            recorder.start()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start VoIP recording", e)
+            activeRecorder = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
     }
 
     private fun stopVoipRecording() {
