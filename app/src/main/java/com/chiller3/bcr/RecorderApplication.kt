@@ -6,6 +6,7 @@
 package com.chiller3.bcr
 
 import android.app.Application
+import android.content.Intent
 import android.util.Log
 import androidx.core.net.toFile
 import com.chiller3.bcr.output.OutputDirUtils
@@ -47,6 +48,12 @@ class RecorderApplication : Application() {
         prefs.migrateTemplate()
         prefs.migrateAudioSource()
         prefs.migrateRecordRules()
+
+        try {
+            startForegroundService(Intent(this, VoipMonitorService::class.java))
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start VoipMonitorService", e)
+        }
     }
 
     companion object {
