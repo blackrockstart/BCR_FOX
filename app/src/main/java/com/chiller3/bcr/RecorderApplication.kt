@@ -49,10 +49,12 @@ class RecorderApplication : Application() {
         prefs.migrateAudioSource()
         prefs.migrateRecordRules()
 
-        try {
-            startForegroundService(Intent(this, VoipMonitorService::class.java))
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to start VoipMonitorService", e)
+        if (Permissions.haveRequired(this)) {
+            try {
+                startForegroundService(Intent(this, VoipMonitorService::class.java))
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to start VoipMonitorService", e)
+            }
         }
     }
 
