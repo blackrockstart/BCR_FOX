@@ -153,7 +153,7 @@ class RecorderThread(
         formatParam = savedFormat.param
         sampleRate = savedFormat.sampleRate ?: format.sampleRateInfo.default
 
-                sources = if (isVoip) {
+        sources = if (isVoip) {
             arrayOf(
                 MediaRecorder.AudioSource.VOICE_CALL,
                 MediaRecorder.AudioSource.VOICE_DOWNLINK,
@@ -163,7 +163,6 @@ class RecorderThread(
         } else {
             savedFormat.audioSource.sources
         }
-
     }
 
     fun onCallDetailsChanged(call: Call, details: Call.Details) {
