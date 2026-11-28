@@ -58,13 +58,11 @@ class RecorderThread(
     // Pause state
     @Volatile
     var isPaused = false
-        private set
     private var wasEverPaused = false
 
     // Holding state
     @Volatile
     var isHolding = false
-        private set
     private var wasEverHolding = false
 
     // Keep state
