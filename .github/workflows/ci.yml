@@ -1,7 +1,4 @@
-      - name: Build Magisk Zip
-        run: ./gradlew --no-daemon --stacktrace zipDebug
-
-
+name: Build project
 
 on:
   push:
@@ -27,7 +24,7 @@ jobs:
           java-version: 21
 
       - name: Build Magisk Zip
-        run: ./gradlew --no-daemon zipDebug
+        run: ./gradlew --no-daemon --stacktrace zipDebug
 
       - name: Upload Magisk Module
         uses: actions/upload-artifact@v5
