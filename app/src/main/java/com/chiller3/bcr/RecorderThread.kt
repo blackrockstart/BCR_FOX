@@ -32,10 +32,8 @@ import com.chiller3.bcr.rule.RecordRule
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.IOException
-import java.lang.Long.max
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.ShortBuffer
 import java.time.LocalDateTime
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -132,7 +130,6 @@ class RecorderThread(
             savedFormat.audioSource.sources
         }
     }
-
     private fun keepRecordingCompareAndSet(expect: KeepState?, update: KeepState): Boolean {
         synchronized(keepStateChanged) {
             val ret = keepState.compareAndSet(expect, update)
@@ -254,10 +251,9 @@ class RecorderThread(
 
             stopLogcat()
 
-            // Move the logcat file at the very end so that we capture as many messages as possible.
             logcatFile?.let {
                 try {
-                    additionalFiles.add(dirUtils.moveToOutputDir(it, logcatPath.value, "text/plain"))
+                    additionalFiles.add(dirUtils.moveToOutputDir(it, logcatPath.value, MIME_LOGCAT))
                 } catch (e: Exception) {
                     Log.w(tag, "Failed to move logcat file to output directory", e)
                 }
@@ -289,7 +285,7 @@ class RecorderThread(
         Log.d(tag, "Starting log file (${BuildConfig.VERSION_NAME})")
 
         try {
-            val file = dirUtils.createFileInDefaultDir(logcatPath.value, "text/plain")
+            val file = dirUtils.createFileInDefaultDir(logcatPath.value, MIME_LOGCAT)
             logcatFile = file
             logcatProcess = Logcat.dump(file.uri)
         } catch (e: Exception) {
@@ -301,293 +297,291 @@ class RecorderThread(
         val process = logcatProcess ?: return
 
         try {
+            Log.d(tag, "Stopping log file")
 
-Log.d(tag, "Stopping log file")
+            try {
+                Os.kill(process.pid().toInt(), OsConstants.SIGTERM)
+            } catch (e: Exception) {
+                Log.w(tag, "Failed to send SIGTERM to logcat", e)
+            }
 
-try {
-Os.kill(process.pid().toInt(), OsConstants.SIGTERM)
-} catch (e: Exception) {
-Log.w(tag, "Failed to send SIGTERM to logcat", e)
-}
+            process.waitFor()
+        } catch (e: Exception) {
+            Log.w(tag, "Failed to stop logcat", e)
+        } finally {
+            logcatProcess = null
+        }
+    }
 
-process.waitFor()
-} catch (e: Exception) {
-Log.w(tag, "Failed to stop logcat", e)
-} finally {
-logcatProcess = null
-}
-}
+    private fun createAudioRecord(): AudioRecord {
+        val rate = sampleRate.value
+        val channelConfig = AudioFormat.CHANNEL_IN_MONO
+        val audioFormat = AudioFormat.ENCODING_PCM_16BIT
 
-private fun createAudioRecord(): AudioRecord {
-// Attempt to keep the sample rate as close to the call audio as possible.
-val rate = sampleRate.value
-val channelConfig = AudioFormat.CHANNEL_IN_MONO
-val audioFormat = AudioFormat.ENCODING_PCM_16BIT
+        val minBufSize = AudioRecord.getMinBufferSize(rate, channelConfig, audioFormat)
+        if (minBufSize < 0) {
+            throw IOException("Failure when querying minimum buffer size: $minBufSize")
+        }
+        Log.d(tag, "AudioRecord minimum buffer size: $minBufSize")
 
-val minBufSize = AudioRecord.getMinBufferSize(rate, channelConfig, audioFormat)
-if (minBufSize < 0) {
-throw IOException("Failure when querying minimum buffer size: $minBufSize")
-}
-Log.d(tag, "AudioRecord minimum buffer size: $minBufSize")
+        var lastException: Exception? = null
 
-var lastException: Exception? = null
+        for (source in sources) {
+            try {
+                val record = AudioRecord.Builder()
+                    .setAudioSource(source)
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(audioFormat)
+                            .setSampleRate(rate)
+                            .setChannelMask(channelConfig)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBufSize * 3)
+                    .build()
 
-for (source in sources) {
-try {
-val record = AudioRecord.Builder()
-.setAudioSource(source)
-.setAudioFormat(
-AudioFormat.Builder()
-.setEncoding(audioFormat)
-.setSampleRate(rate)
-.setChannelMask(channelConfig)
-.build()
-)
-.setBufferSizeInBytes(minBufSize * 3)
-.build()
+                if (record.state != AudioRecord.STATE_INITIALIZED) {
+                    record.release()
+                    throw IOException("Failed to initialize AudioRecord with source $source")
+                }
 
-if (record.state != AudioRecord.STATE_INITIALIZED) {
-record.release()
-throw IOException("Failed to initialize AudioRecord with source $source")
-}
+                Log.d(tag, "Created AudioRecord instance:")
+                Log.d(tag, "- Source: $source")
+                Log.d(tag, "- Initial buffer size in frames: ${record.bufferSizeInFrames}")
+                Log.d(tag, "- Format: ${record.format}")
 
-Log.d(tag, "Created AudioRecord instance:")
-Log.d(tag, "- Source: $source")
-Log.d(tag, "- Initial buffer size in frames: ${record.bufferSizeInFrames}")
-Log.d(tag, "- Format: ${record.format}")
+                return record
+            } catch (e: Exception) {
+                Log.w(tag, "Failed to create AudioRecord with source $source", e)
+                lastException = e
+            }
+        }
 
-return record
-} catch (e: Exception) {
-Log.w(tag, "Failed to create AudioRecord with source $source", e)
-lastException = e
-}
-}
+        throw lastException ?: IOException("No valid audio sources found")
+    }
+    private fun openOutputFile(file: OutputFile): ParcelFileDescriptor =
+        context.contentResolver.openFileDescriptor(file.uri, "wt")
+            ?: throw IOException("Failed to open file at ${file.uri}")
 
-throw lastException ?: IOException("No valid audio sources found")
-}
+    private fun recordUntilCancelled(file: OutputFile) {
+        var record: AudioRecord? = null
+        var pfd: ParcelFileDescriptor? = null
+        var encoder: Encoder? = null
 
-private fun openOutputFile(file: OutputFile): ParcelFileDescriptor =
-context.contentResolver.openFileDescriptor(file.uri, "wt")
-?: throw IOException("Failed to open file at ${file.uri}")
+        try {
+            record = createAudioRecord()
+            record.startRecording()
 
-private fun recordUntilCancelled(file: OutputFile) {
-var record: AudioRecord? = null
-var pfd: ParcelFileDescriptor? = null
-var encoder: Encoder? = null
+            pfd = openOutputFile(file)
+            val mediaFormat = format.getMediaFormat(
+                record.channelCount,
+                record.sampleRate,
+                formatParam,
+            )
+            encoder = format.getEncoder(mediaFormat, pfd.fileDescriptor)
+            encoder.start()
 
-try {
-record = createAudioRecord()
-record.startRecording()
+            val frameSize = record.channelCount *
+                    Format.getBytesPerSample(record.audioFormat)
+            val buf = ByteBuffer.allocateDirect(record.bufferSizeInFrames * frameSize / 3)
+            buf.order(ByteOrder.nativeOrder())
 
-pfd = openOutputFile(file)
-val mediaFormat = format.getMediaFormat(
-record.channelCount,
-record.sampleRate,
-formatParam,
-)
-encoder = format.getEncoder(mediaFormat, pfd.fileDescriptor)
-encoder.start()
+            val shortBuf = buf.asShortBuffer()
+            val silenceThreshold = (Short.MAX_VALUE * 0.001).toInt()
+            var nonSilenceFrames = 0L
+            val minNonSilenceFrames = record.sampleRate * minSilenceMs / 1000
 
-val frameSize = record.channelCount *
-Format.getBytesPerSample(record.audioFormat)
-val buf = ByteBuffer.allocateDirect(record.bufferSizeInFrames * frameSize / 3)
-buf.order(ByteOrder.nativeOrder())
+            val startWallTime = SystemClock.elapsedRealtime()
+            var totalFrames = 0L
+            var encodedFrames = 0L
+            var bufferOverruns = 0L
 
-val shortBuf = buf.asShortBuffer()
-val silenceThreshold = (Short.MAX_VALUE * 0.001).toInt()
-var nonSilenceFrames = 0L
-val minNonSilenceFrames = record.sampleRate * minSilenceMs / 1000
+            Log.d(tag, "Buffer is ${buf.capacity()} bytes, ${buf.capacity() / frameSize} frames, " +
+                    "${buf.capacity() / frameSize * 1_000_000_000L / record.sampleRate}ns")
 
-val startWallTime = SystemClock.elapsedRealtime()
-var totalFrames = 0L
-var encodedFrames = 0L
-var bufferOverruns = 0L
+            while (!isCancelled) {
+                if (isPaused || isHolding) {
+                    if (isPaused) {
+                        wasEverPaused = true
+                    }
 
-Log.d(tag, "Buffer is ${buf.capacity()} bytes, ${buf.capacity() / frameSize} frames, " +
-"${buf.capacity() / frameSize * 1_000_000_000L / record.sampleRate}ns")
+                    if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        record.stop()
+                    }
 
-while (!isCancelled) {
-if (isPaused || isHolding) {
-if (isPaused) {
-wasEverPaused = true
-}
+                    synchronized(keepStateChanged) {
+                        while (!isCancelled && (isPaused || isHolding)) {
+                            keepStateChanged.wait()
+                        }
+                    }
 
-if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-record.stop()
-}
+                    if (isCancelled) {
+                        break
+                    }
 
-synchronized(keepStateChanged) {
-while (!isCancelled && (isPaused || isHolding)) {
-keepStateChanged.wait()
-}
-}
+                    record.startRecording()
+                }
 
-if (isCancelled) {
-break
-}
+                buf.clear()
+                val n = record.read(buf, buf.capacity())
+                if (n < 0) {
+                    throw IOException("Failure when reading from AudioRecord: $n")
+                } else if (n == 0) {
+                    Log.w(tag, "Read 0 bytes from AudioRecord")
+                    continue
+                }
 
-record.startRecording()
-}
+                val frames = n / frameSize
+                totalFrames += frames
 
-buf.clear()
-val n = record.read(buf, buf.capacity())
-if (n < 0) {
-throw IOException("Failure when reading from AudioRecord: $n")
-} else if (n == 0) {
-Log.w(tag, "Read 0 bytes from AudioRecord")
-continue
-}
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    val overruns = record.underrunCount
+                    if (overruns > bufferOverruns) {
+                        Log.w(tag, "Buffer overruns increased: $bufferOverruns -> $overruns")
+                        bufferOverruns = overruns.toLong()
+                    }
+                }
 
-val frames = n / frameSize
-totalFrames += frames
+                if (nonSilenceFrames < minNonSilenceFrames) {
+                    shortBuf.clear()
+                    shortBuf.limit(n / 2)
+                    while (shortBuf.hasRemaining()) {
+                        val sample = shortBuf.get().toInt()
+                        if (kotlin.math.abs(sample) > silenceThreshold) {
+                            nonSilenceFrames += frames
+                            break
+                        }
+                    }
+                }
 
-if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-val overruns = record.underrunCount
-if (overruns > bufferOverruns) {
-Log.w(tag, "Buffer overruns increased: $bufferOverruns -> $overruns")
-bufferOverruns = overruns.toLong()
-}
-}
+                buf.limit(n)
+                encoder.encode(buf, false)
+                encodedFrames += frames
+            }
 
-if (nonSilenceFrames < minNonSilenceFrames) {
-shortBuf.clear()
-shortBuf.limit(n / 2)
-while (shortBuf.hasRemaining()) {
-val sample = shortBuf.get().toInt()
-if (kotlin.math.abs(sample) > silenceThreshold) {
-nonSilenceFrames += frames
-break
-}
-}
-}
+            encoder.encode(ByteBuffer.allocateDirect(0), true)
 
-buf.limit(n)
-encoder.encode(buf, false)
-encodedFrames += frames
-}
+            val durationWall = (SystemClock.elapsedRealtime() - startWallTime) / 1000.0
+            val durationTotal = totalFrames.toDouble() / record.sampleRate
+            val durationEncoded = encodedFrames.toDouble() / record.sampleRate
+            Log.d(tag, "Input complete: " +
+                    "Wall: ${"%.1f".format(durationWall)}s, " +
+                    "Total: $totalFrames frames (${"%.1f".format(durationTotal)}s), " +
+                    "Encoded: $encodedFrames frames (${"%.1f".format(durationEncoded)}s), " +
+                    "Sample rate: ${record.sampleRate}, " +
+                    "Channel count: ${record.channelCount}, " +
+                    "Buffer frames: ${buf.capacity() / frameSize}, " +
+                    "Buffer overruns: $bufferOverruns, " +
+                    "Was ever paused: $wasEverPaused, " +
+                    "Was ever holding: $wasEverHolding")
 
-encoder.encode(ByteBuffer.allocateDirect(0), true)
+            if (nonSilenceFrames < minNonSilenceFrames && !isVoip) {
+                captureFailed = true
+                keepState.set(KeepState.DISCARD)
+            }
+        } finally {
+            try {
+                encoder?.stop()
+            } catch (e: Exception) {
+                Log.w(tag, "Failed to stop encoder", e)
+            }
+            encoder?.release()
 
-val durationWall = (SystemClock.elapsedRealtime() - startWallTime) / 1000.0
-val durationTotal = totalFrames.toDouble() / record.sampleRate
-val durationEncoded = encodedFrames.toDouble() / record.sampleRate
-Log.d(tag, "Input complete: " +
-"Wall: ${"%.1f".format(durationWall)}s, " +
-"Total: $totalFrames frames (${"%.1f".format(durationTotal)}s), " +
-"Encoded: $encodedFrames frames (${"%.1f".format(durationEncoded)}s), " +
-"Sample rate: ${record.sampleRate}, " +
-"Channel count: ${record.channelCount}, " +
-"Buffer frames: ${buf.capacity() / frameSize}, " +
-"Buffer overruns: $bufferOverruns, " +
-"Was ever paused: $wasEverPaused, " +
-"Was ever holding: $wasEverHolding")
+            try {
+                pfd?.close()
+            } catch (e: Exception) {
+                Log.w(tag, "Failed to close output file", e)
+            }
 
-if (nonSilenceFrames < minNonSilenceFrames && !isVoip) {
-captureFailed = true
-keepState.set(KeepState.DISCARD)
-}
-} finally {
-try {
-encoder?.stop()
-} catch (e: Exception) {
-Log.w(tag, "Failed to stop encoder", e)
-}
-encoder?.release()
+            try {
+                record?.stop()
+            } catch (e: Exception) {
+                Log.w(tag, "Failed to stop AudioRecord", e)
+            }
+            record?.release()
+        }
+    }
 
-try {
-pfd?.close()
-} catch (e: Exception) {
-Log.w(tag, "Failed to close output file", e)
-}
+    private fun writeMetadataFile(audioPath: OutputPath, audioFile: OutputFile): OutputFile? {
+        if (!writeMetadata || callMetadataCollector == null) {
+            Log.i(tag, "Metadata writing is disabled or not applicable")
+            return null
+        }
 
-try {
-record?.stop()
-} catch (e: Exception) {
-Log.w(tag, "Failed to stop AudioRecord", e)
-}
-record?.release()
-}
-}
+        val metadataPath = audioPath.copy(
+            value = audioPath.value.dropLast(1) + "${audioPath.value.last()}.json",
+        )
+        val metadataFile = dirUtils.createFileInDefaultDir(metadataPath.value, "application/json")
 
-private fun writeMetadataFile(audioPath: OutputPath, audioFile: OutputFile): OutputFile? {
-if (!writeMetadata || callMetadataCollector == null) {
-Log.i(tag, "Metadata writing is disabled or not applicable")
-return null
-}
+        try {
+            val metadata = callMetadataCollector.callMetadata.copy(
+                output = CallMetadata.Output(
+                    filename = audioFile.name,
+                    format = CallMetadata.Format(
+                        type = format.name,
+                        mimeTypeContainer = format.mimeType,
+                        mimeTypeAudio = format.mimeType,
+                        parameter = format.paramInfo.format(formatParam),
+                    ),
+                ),
+            )
+            val json = Json { prettyPrint = true }
+            val serialized = json.encodeToString(metadata)
 
-val metadataPath = audioPath.copy(
-value = audioPath.value.dropLast(1) + "${audioPath.value.last()}.json",
-)
-val metadataFile = dirUtils.createFileInDefaultDir(metadataPath.value, "application/json")
+            context.contentResolver.openOutputStream(metadataFile.uri, "wt")?.use {
+                it.write(serialized.toByteArray())
+            } ?: throw IOException("Failed to open metadata file at ${metadataFile.uri}")
 
-try {
-val metadata = callMetadataCollector.callMetadata.copy(
-output = CallMetadata.Output(
-filename = audioFile.name,
-format = CallMetadata.Format(
-type = format.name,
-mimeTypeContainer = format.mimeType,
-mimeTypeAudio = format.mimeType,
-parameter = format.paramInfo.format(formatParam),
-),
-),
-)
-val json = Json { prettyPrint = true }
-val serialized = json.encodeToString(metadata)
+            return dirUtils.moveToOutputDir(metadataFile, metadataPath.value, "application/json")
+        } catch (e: Exception) {
+            Log.w(tag, "Failed to write metadata file", e)
+            dirUtils.tryDelete(metadataFile)
+            return null
+        }
+    }
 
-context.contentResolver.openOutputStream(metadataFile.uri, "wt")?.use {
-it.write(serialized.toByteArray())
-} ?: throw IOException("Failed to open metadata file at ${metadataFile.uri}")
+    private fun processRetention() {
+        val now = callMetadataCollector?.callMetadata?.timestamp ?: ZonedDateTime.now()
+        val files = dirUtils.listFiles()
+        var deleted = 0
 
-return dirUtils.moveToOutputDir(metadataFile, metadataPath.value, "application/json")
-} catch (e: Exception) {
-Log.w(tag, "Failed to write metadata file", e)
-dirUtils.tryDelete(metadataFile)
-return null
-}
-}
+        for (file in files) {
+            if (retention.shouldDelete(file, now)) {
+                Log.i(tag, "Deleting old file due to retention policy: ${file.name}")
+                if (dirUtils.tryDelete(file)) {
+                    deleted++
+                }
+            }
+        }
 
-private fun processRetention() {
-val now = callMetadataCollector?.callMetadata?.timestamp ?: ZonedDateTime.now()
-val files = dirUtils.listFiles()
-var deleted = 0
+        if (deleted == 0) {
+            Log.i(tag, "Keeping all existing files")
+        } else {
+            Log.i(tag, "Deleted $deleted old file(s)")
+        }
+    }
 
-for (file in files) {
-if (retention.shouldDelete(file, now)) {
-Log.i(tag, "Deleting old file due to retention policy: ${file.name}")
-if (dirUtils.tryDelete(file)) {
-deleted++
-}
-}
-}
+    sealed interface Status {
+        data object Succeeded : Status
+        data object Discarded : Status
+        data class Failed(val error: String, val file: OutputFile?) : Status
+    }
 
-if (deleted == 0) {
-Log.i(tag, "Keeping all existing files")
-} else {
-Log.i(tag, "Deleted $deleted old file(s)")
-}
-}
+    fun interface OnRecordingCompletedListener {
+        fun onRecordingCompleted(
+            thread: RecorderThread,
+            file: OutputFile?,
+            additionalFiles: List<OutputFile>,
+            status: Status,
+        )
+    }
 
-sealed interface Status {
-data object Succeeded : Status
-data object Discarded : Status
-data class Failed(val error: String, val file: OutputFile?) : Status
-}
+    fun interface OnRecordingStateChangedListener {
+        fun onRecordingStateChanged(thread: RecorderThread)
+    }
 
-fun interface OnRecordingCompletedListener {
-fun onRecordingCompleted(
-thread: RecorderThread,
-file: OutputFile?,
-additionalFiles: List,
-status: Status,
-)
-}
-
-fun interface OnRecordingStateChangedListener {
-fun onRecordingStateChanged(thread: RecorderThread)
-}
-
-companion object {
-private val nextThreadNum = AtomicInteger(1)
-}
+    companion object {
+        private val nextThreadNum = AtomicInteger(1)
+        const val MIME_LOGCAT = "text/plain"
+    }
 }
