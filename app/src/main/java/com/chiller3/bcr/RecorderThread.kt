@@ -114,22 +114,14 @@ class RecorderThread(
             listener.onRecordingStateChanged(this)
         }
 
-    private val minDuration: Int
-
-    // Format
-    private val format: Format
-    private val formatParam: UInt?
-    private val sampleRate: UInt
-
-    // Sources
-    private val sources: Array<Int>
-
-    // Filename
     private val callMetadataCollector = parentCall?.let { CallMetadataCollector(context, it) }
     private val outputFilenameGenerator = OutputFilenameGenerator(context)
     private val dirUtils = OutputDirUtils(context, outputFilenameGenerator.redactor)
-    private val voipOutputPath: OutputPath
-
+    private val voipOutputPath: OutputPath = run {
+        val ts = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss.SSS"))
+        val name = "${ts}_voip"
+        OutputPath(listOf(name), name)
+    }
     val outputPath: OutputPath
         get() = if (callMetadataCollector != null) {
             outputFilenameGenerator.generate(callMetadataCollector.callMetadata)
@@ -137,12 +129,19 @@ class RecorderThread(
             voipOutputPath
         }
 
-    // Logging
+    private val minDuration: Int
+
+    private val format: Format
+    private val formatParam: UInt?
+    private val sampleRate: UInt
+
     private lateinit var logcatPath: OutputPath
     private lateinit var logcatFile: DocumentFile
     private lateinit var logcatProcess: Process
 
     private var wallBeginNanos = 0L
+
+    private val sources: Array<Int>
 
     init {
         Log.i(tag, "Created thread for call: $parentCall (isVoip=$isVoip)")
@@ -155,14 +154,10 @@ class RecorderThread(
         sampleRate = savedFormat.sampleRate ?: format.sampleRateInfo.default
 
         sources = if (isVoip) {
-            arrayOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            arrayOf(MediaRecorder.AudioSource.VOICE_RECOGNITION)
         } else {
             savedFormat.audioSource.sources
         }
-
-        val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss.SSS"))
-        val voipFilename = "${timestamp}_voip"
-        voipOutputPath = OutputPath(listOf(voipFilename), voipFilename)
     }
 
     fun onCallDetailsChanged(call: Call, details: Call.Details) {
@@ -176,10 +171,7 @@ class RecorderThread(
         }
 
         if (isVoip || parentCall == null || callMetadataCollector == null) {
-            keepRecordingCompareAndSet(
-                null,
-                if (minDuration > 0) KeepState.DISCARD_TOO_SHORT else KeepState.KEEP,
-            )
+            keepRecordingCompareAndSet(null, KeepState.KEEP)
             isPaused = false
             listener.onRecordingStateChanged(this)
             return
@@ -405,7 +397,9 @@ class RecorderThread(
         try {
             try {
                 Log.d(tag, "Stopping log file")
+
                 sleep(1000)
+
                 logcatProcess.destroy()
             } finally {
                 logcatProcess.waitFor()
@@ -430,12 +424,8 @@ class RecorderThread(
     }
 
     private fun writeMetadataFile(path: List<String>, recordingInfo: RecordingInfo?): OutputFile? {
-        if (callMetadataCollector == null) {
-            return null
-        }
-
-        if (!prefs.writeMetadata) {
-            Log.i(tag, "Metadata writing is disabled")
+        if (callMetadataCollector == null || !prefs.writeMetadata) {
+            Log.i(tag, "Metadata writing is disabled or not applicable")
             return null
         }
 
@@ -513,7 +503,7 @@ class RecorderThread(
         Log.i(tag, "Retention period is $retention")
 
         val potentiallyEmptyDirs = mutableListOf<Pair<DocumentFile, List<String>>>()
-        val referenceTimestamp = callMetadataCollector?.callMetadata?.timestamp ?: ZonedDateTime.now()
+        val nowTimestamp = callMetadataCollector?.callMetadata?.timestamp ?: ZonedDateTime.now()
 
         for ((item, itemPath) in directory.listFilesWithPathsRecursively()) {
             if (item.isDirectory) {
@@ -529,7 +519,7 @@ class RecorderThread(
                 continue
             }
 
-            val diff = Duration.between(timestamp, referenceTimestamp)
+            val diff = Duration.between(timestamp, nowTimestamp)
 
             if (diff > retention) {
                 Log.i(tag, "Deleting $redacted ($timestamp)")
@@ -706,15 +696,6 @@ class RecorderThread(
             val totalElapsed = System.nanoTime() - begin
             if (totalElapsed > bufferNs) {
                 bufferOverruns += 1
-                Log.w(tag, "Loop iteration took too long: " +
-                        "tsTotal=${numFramesTotal.toDouble() / sampleRate.toInt()}s, " +
-                        "tsEncode=${numFramesEncoded.toDouble() / sampleRate.toInt()}s, " +
-                        "total=${totalElapsed / 1_000_000.0}ms, " +
-                        "record=${recordElapsed / 1_000_000.0}ms, " +
-                        "interleave=${interleaveElapsed / 1_000_000.0}ms, " +
-                        "encode=${encodeElapsed / 1_000_000.0}ms, " +
-                        "buffer=${bufferNs / 1_000_000.0}ms, " +
-                        "minTimeToFull=${minTimeToFullNs / 1_000_000.0}ms")
             }
 
             val secondsEncoded = numFramesEncoded / sampleRate.toInt()
