@@ -122,10 +122,6 @@ android {
     compileSdk = 37
     buildToolsVersion = "37.0.0"
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-        }
     }
 
 
@@ -183,6 +179,16 @@ android {
     dependenciesInfo {
         includeInApk = false
         includeInBundle = false
+    }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 }
 
