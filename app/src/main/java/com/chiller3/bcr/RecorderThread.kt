@@ -8,8 +8,10 @@ package com.chiller3.bcr
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.telecom.Call
@@ -156,7 +158,7 @@ class RecorderThread(
         sources = if (isVoip) {
             arrayOf(
                 MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                MediaRecorder.AudioSource.VOICE_DOWNLINK,
+                1997, // MediaRecorder.AudioSource.ECHO_REFERENCE
             )
         } else {
             savedFormat.audioSource.sources
@@ -561,6 +563,16 @@ class RecorderThread(
                     ENCODING,
                     minBufSize * 6,
                 )
+
+                if (source == 1997 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    val echoDevice = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                        .firstOrNull { it.type == 28 }
+                    if (echoDevice != null) {
+                        val ok = audioRecord.setPreferredDevice(echoDevice)
+                        Log.d(tag, "Bound source 1997 to Echo Ref In (id=${echoDevice.id}): $ok")
+                    }
+                }
 
                 Log.d(tag, "Created AudioRecord instance:")
                 Log.d(tag, "- Source: ${audioRecord.audioSource}")
