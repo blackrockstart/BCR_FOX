@@ -122,6 +122,13 @@ android {
     compileSdk = 37
     buildToolsVersion = "37.0.0"
 
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
+    }
+
+
     defaultConfig {
         applicationId = "com.chiller3.bcr"
         minSdk = 28
