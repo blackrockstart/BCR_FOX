@@ -4,8 +4,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
-import android.media.AudioRecordingConfiguration
-import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -23,31 +21,6 @@ class VoipMonitorService : Service(), RecorderThread.OnRecordingCompletedListene
     private lateinit var prefs: Preferences
     private lateinit var notifications: Notifications
     private var activeRecorder: RecorderThread? = null
-    private var hasRestartedForCall = false
-
-    private val recordingCallback = object : AudioManager.AudioRecordingCallback() {
-        override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
-            val totalActive = configs.size
-            if (audioManager.mode == AudioManager.MODE_IN_COMMUNICATION &&
-                activeRecorder != null &&
-                !hasRestartedForCall &&
-                totalActive >= 3
-            ) {
-                hasRestartedForCall = true
-                Log.i(TAG, "External VoIP app active (total sessions=$totalActive), restarting capture once")
-                handler.post {
-                    if (activeRecorder != null) {
-                        stopVoipRecording()
-                        handler.postDelayed({
-                            if (audioManager.mode == AudioManager.MODE_IN_COMMUNICATION && activeRecorder == null) {
-                                startVoipRecording()
-                            }
-                        }, 300L)
-                    }
-                }
-            }
-        }
-    }
 
     private val checkRunnable = object : Runnable {
         override fun run() {
@@ -76,10 +49,6 @@ class VoipMonitorService : Service(), RecorderThread.OnRecordingCompletedListene
             return
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            audioManager.registerAudioRecordingCallback(recordingCallback, handler)
-        }
-
         handler.post(checkRunnable)
     }
 
@@ -98,11 +67,9 @@ class VoipMonitorService : Service(), RecorderThread.OnRecordingCompletedListene
         val mode = audioManager.mode
         if (mode == AudioManager.MODE_IN_COMMUNICATION && activeRecorder == null) {
             Log.i(TAG, "Detected VoIP call (MODE_IN_COMMUNICATION), starting recording")
-            hasRestartedForCall = false
             startVoipRecording()
         } else if (mode != AudioManager.MODE_IN_COMMUNICATION && activeRecorder != null) {
             Log.i(TAG, "VoIP call ended, stopping recording")
-            hasRestartedForCall = false
             stopVoipRecording()
         }
     }
@@ -151,11 +118,6 @@ class VoipMonitorService : Service(), RecorderThread.OnRecordingCompletedListene
     }
 
     override fun onDestroy() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                audioManager.unregisterAudioRecordingCallback(recordingCallback)
-            } catch (_: Exception) {}
-        }
         handler.removeCallbacks(checkRunnable)
         activeRecorder?.cancel()
         activeRecorder = null
