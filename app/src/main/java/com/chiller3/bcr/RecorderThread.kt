@@ -154,7 +154,7 @@ class RecorderThread(
         sampleRate = savedFormat.sampleRate ?: format.sampleRateInfo.default
 
         sources = if (isVoip) {
-            arrayOf(MediaRecorder.AudioSource.VOICE_CALL)
+            arrayOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
         } else {
             savedFormat.audioSource.sources
         }
