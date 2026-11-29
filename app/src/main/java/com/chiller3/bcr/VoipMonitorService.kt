@@ -27,13 +27,11 @@ class VoipMonitorService : Service(), RecorderThread.OnRecordingCompletedListene
 
     private val recordingCallback = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
-            // Считаем активными только если в системе больше 1 записи (BCR + мессенджер)
-            // или если BCR еще не пишет, запоминаем состояние
             val totalActive = configs.size
             if (audioManager.mode == AudioManager.MODE_IN_COMMUNICATION &&
                 activeRecorder != null &&
                 !hasRestartedForCall &&
-                totalActive >= 2
+                totalActive >= 3
             ) {
                 hasRestartedForCall = true
                 Log.i(TAG, "External VoIP app active (total sessions=$totalActive), restarting capture once")
