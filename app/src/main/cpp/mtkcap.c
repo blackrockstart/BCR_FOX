@@ -1,7 +1,3 @@
-/*
- * Direct ALSA PCM capture helper for MediaTek MT6768 (UL4 / pcmC0D7c)
- * Outputs raw 48000 Hz, 2ch (Left=Mic, Right=Downlink), S16_LE PCM to stdout.
- */
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -12,65 +8,164 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-#define SNDRV_CTL_IOCTL_ELEM_WRITE 0xc4c85513UL
-#define SNDRV_PCM_IOCTL_HW_PARAMS  0xc2604111UL
-#define SNDRV_PCM_IOCTL_SW_PARAMS  0xc0884113UL
-#define SNDRV_PCM_IOCTL_PREPARE    0x00004140UL
-#define SNDRV_PCM_IOCTL_START      0x00004142UL
-#define SNDRV_PCM_IOCTL_DROP       0x00004143UL
-#define SNDRV_PCM_IOCTL_READI_FRAMES 0x80184151UL
+typedef unsigned long snd_pcm_uframes_t;
+typedef long snd_pcm_sframes_t;
+
+struct snd_interval {
+    unsigned int min;
+    unsigned int max;
+    unsigned int openmin:1;
+    unsigned int openmax:1;
+    unsigned int integer:1;
+    unsigned int empty:1;
+};
+
+struct snd_mask {
+    uint32_t bits[8];
+};
+
+#define SNDRV_PCM_HW_PARAM_ACCESS      0
+#define SNDRV_PCM_HW_PARAM_FORMAT      1
+#define SNDRV_PCM_HW_PARAM_SUBFORMAT   2
+#define SNDRV_PCM_HW_PARAM_FIRST_MASK  0
+#define SNDRV_PCM_HW_PARAM_LAST_MASK   2
+
+#define SNDRV_PCM_HW_PARAM_SAMPLE_BITS 8
+#define SNDRV_PCM_HW_PARAM_FRAME_BITS  9
+#define SNDRV_PCM_HW_PARAM_CHANNELS    10
+#define SNDRV_PCM_HW_PARAM_RATE        11
+#define SNDRV_PCM_HW_PARAM_PERIOD_TIME 12
+#define SNDRV_PCM_HW_PARAM_PERIOD_SIZE 13
+#define SNDRV_PCM_HW_PARAM_PERIOD_BYTES 14
+#define SNDRV_PCM_HW_PARAM_PERIODS     15
+#define SNDRV_PCM_HW_PARAM_BUFFER_TIME 16
+#define SNDRV_PCM_HW_PARAM_BUFFER_SIZE 17
+#define SNDRV_PCM_HW_PARAM_BUFFER_BYTES 18
+#define SNDRV_PCM_HW_PARAM_TICK_TIME   19
+#define SNDRV_PCM_HW_PARAM_FIRST_INTERVAL 8
+#define SNDRV_PCM_HW_PARAM_LAST_INTERVAL  19
+
+struct snd_pcm_hw_params {
+    unsigned int flags;
+    struct snd_mask masks[8];
+    struct snd_mask mres[5];
+    struct snd_interval intervals[12];
+    struct snd_interval ires[9];
+    unsigned int rmask;
+    unsigned int cmask;
+    unsigned int info;
+    unsigned int msbits;
+    unsigned int rate_num;
+    unsigned int rate_den;
+    snd_pcm_uframes_t fifo_size;
+    unsigned char reserved[64];
+};
+
+struct snd_pcm_sw_params {
+    int tstamp_mode;
+    unsigned int period_step;
+    unsigned int sleep_min;
+    snd_pcm_uframes_t avail_min;
+    snd_pcm_uframes_t xfer_align;
+    snd_pcm_uframes_t start_threshold;
+    snd_pcm_uframes_t stop_threshold;
+    snd_pcm_uframes_t silence_threshold;
+    snd_pcm_uframes_t silence_size;
+    snd_pcm_uframes_t boundary;
+    unsigned int proto;
+    unsigned int tstamp_type;
+    unsigned char reserved[56];
+};
 
 struct snd_xferi {
-    int64_t result;
+    snd_pcm_sframes_t result;
     void *buf;
-    uint64_t frames;
+    snd_pcm_uframes_t frames;
 };
+
+struct snd_ctl_elem_id {
+    unsigned int numid;
+    int iface;
+    unsigned int device;
+    unsigned int subdevice;
+    unsigned char name[44];
+    unsigned int index;
+};
+
+struct snd_ctl_elem_value {
+    struct snd_ctl_elem_id id;
+    unsigned int indirect:1;
+    union {
+        union {
+            long value[128];
+            long *value_ptr;
+        } integer;
+        unsigned char reserved[1024];
+    } value;
+    unsigned char reserved[128];
+};
+
+#define SNDRV_CTL_IOCTL_ELEM_WRITE _IOWR('U', 0x13, struct snd_ctl_elem_value)
+
+#define SNDRV_PCM_IOCTL_HW_PARAMS    _IOWR('A', 0x11, struct snd_pcm_hw_params)
+#define SNDRV_PCM_IOCTL_SW_PARAMS    _IOWR('A', 0x13, struct snd_pcm_sw_params)
+#define SNDRV_PCM_IOCTL_PREPARE      _IO('A', 0x40)
+#define SNDRV_PCM_IOCTL_START        _IO('A', 0x42)
+#define SNDRV_PCM_IOCTL_DROP         _IO('A', 0x43)
+#define SNDRV_PCM_IOCTL_READI_FRAMES _IOR('A', 0x51, struct snd_xferi)
 
 static volatile sig_atomic_t g_running = 1;
 
-static void on_signal(int sig) {
+static void handle_sig(int sig) {
     (void)sig;
     g_running = 0;
 }
 
-static void set_ctl_bool(int ctl_fd, uint32_t numid, int val) {
-    uint8_t buf[1224];
-    memset(buf, 0, sizeof(buf));
-    *(uint32_t *)(buf + 0) = numid;
-    *(int64_t *)(buf + 72) = val ? 1 : 0;
-    ioctl(ctl_fd, SNDRV_CTL_IOCTL_ELEM_WRITE, buf);
-}
-
-static void set_switches(int ctl_fd, int enable) {
-    /*
-     * MT6768 mixer numids:
-     * 53: UL4_CH1 ADDA_UL_CH1 (Mic -> Left channel)
-     * 60: UL4_CH2 DL1_CH2     (Downlink 1 -> Right channel)
-     * 61: UL4_CH2 DL12_CH2    (Downlink 12 -> Right channel)
-     * 62: UL4_CH2 DL2_CH2     (Downlink 2 -> Right channel)
-     * 63: UL4_CH2 DL3_CH2     (Downlink 3 -> Right channel)
-     */
-    const uint32_t switches[] = {53, 60, 61, 62, 63};
-    for (size_t i = 0; i < sizeof(switches) / sizeof(switches[0]); i++) {
-        set_ctl_bool(ctl_fd, switches[i], enable);
+static void set_ctl_bool(int ctl_fd, unsigned int numid, int val) {
+    struct snd_ctl_elem_value elem;
+    memset(&elem, 0, sizeof(elem));
+    elem.id.numid = numid;
+    elem.value.integer.value[0] = val ? 1 : 0;
+    if (ioctl(ctl_fd, SNDRV_CTL_IOCTL_ELEM_WRITE, &elem) < 0) {
+        fprintf(stderr, "Failed to set switch %u to %d: %s\n", numid, val, strerror(errno));
     }
 }
 
-static void set_interval(uint8_t *hw, int idx, uint32_t min_v, uint32_t max_v, uint32_t flags) {
-    uint8_t *p = hw + 260 + idx * 12;
-    *(uint32_t *)(p + 0) = min_v;
-    *(uint32_t *)(p + 4) = max_v;
-    *(uint32_t *)(p + 8) = flags;
+/*
+ * Switch IDs for MediaTek MT6768 (Redmi 9):
+ * 53: UL4_CH1 ADDA_UL_CH1 (Mic -> Left channel)
+ * 60: UL4_CH2 DL1_CH2     (Downlink 1 -> Right channel)
+ * 61: UL4_CH2 DL12_CH2    (Downlink 12 -> Right channel)
+ * 62: UL4_CH2 DL2_CH2     (Downlink 2 -> Right channel)
+ * 63: UL4_CH2 DL3_CH2     (Downlink 3 -> Right channel)
+ */
+static const unsigned int SWITCHES[] = {53, 60, 61, 62, 63};
+static const size_t NUM_SWITCHES = sizeof(SWITCHES) / sizeof(SWITCHES[0]);
+
+static void set_switches(int ctl_fd, int val) {
+    for (size_t i = 0; i < NUM_SWITCHES; i++) {
+        set_ctl_bool(ctl_fd, SWITCHES[i], val);
+    }
+}
+
+static void set_interval_exact(struct snd_pcm_hw_params *hw, int idx, unsigned int val) {
+    struct snd_interval *iv = &hw->intervals[idx - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL];
+    iv->min = val;
+    iv->max = val;
+    iv->openmin = 0;
+    iv->openmax = 0;
+    iv->integer = 1;
+    iv->empty = 0;
 }
 
 int main(void) {
-    signal(SIGINT, on_signal);
-    signal(SIGTERM, on_signal);
-    signal(SIGPIPE, on_signal);
+    signal(SIGINT, handle_sig);
+    signal(SIGTERM, handle_sig);
+    signal(SIGPIPE, handle_sig);
 
     int ctl_fd = open("/dev/snd/controlC0", O_RDWR);
     if (ctl_fd < 0) {
-        fprintf(stderr, "Failed to open /dev/snd/controlC0: %s\n", strerror(errno));
+        perror("open /dev/snd/controlC0 failed");
         return 1;
     }
 
@@ -78,82 +173,92 @@ int main(void) {
 
     int pcm_fd = open("/dev/snd/pcmC0D7c", O_RDWR);
     if (pcm_fd < 0) {
-        fprintf(stderr, "Failed to open /dev/snd/pcmC0D7c: %s\n", strerror(errno));
+        perror("open /dev/snd/pcmC0D7c failed");
         set_switches(ctl_fd, 0);
         close(ctl_fd);
-        return 2;
+        return 1;
     }
 
-    uint8_t hw[608];
-    memset(hw, 0, sizeof(hw));
+    struct snd_pcm_hw_params hw;
+    memset(&hw, 0, sizeof(hw));
     for (int m = 0; m < 8; m++) {
-        *(uint32_t *)(hw + 4 + m * 32) = 0xFFFFFFFFU;
+        hw.masks[m].bits[0] = 0xFFFFFFFFU;
     }
-    *(uint32_t *)(hw + 4 + 0 * 32) = (1U << 3); /* RW_INTERLEAVED */
-    *(uint32_t *)(hw + 4 + 1 * 32) = (1U << 2); /* S16_LE */
-    *(uint32_t *)(hw + 4 + 2 * 32) = 1U;        /* STD */
+    hw.masks[SNDRV_PCM_HW_PARAM_ACCESS].bits[0] = (1U << 3);    // SNDRV_PCM_ACCESS_RW_INTERLEAVED
+    hw.masks[SNDRV_PCM_HW_PARAM_FORMAT].bits[0] = (1U << 2);    // SNDRV_PCM_FORMAT_S16_LE
+    hw.masks[SNDRV_PCM_HW_PARAM_SUBFORMAT].bits[0] = (1U << 0); // SNDRV_PCM_SUBFORMAT_STD
 
     for (int i = 0; i < 12; i++) {
-        set_interval(hw, i, 0, 0xFFFFFFFFU, 0);
+        hw.intervals[i].min = 0;
+        hw.intervals[i].max = 0xFFFFFFFFU;
     }
-    set_interval(hw, 2, 2, 2, 4);         /* 2 channels */
-    set_interval(hw, 3, 48000, 48000, 4); /* 48000 Hz */
-    *(uint32_t *)(hw + 580) = 0xFFFFFFFFU;
+    set_interval_exact(&hw, SNDRV_PCM_HW_PARAM_CHANNELS, 2);
+    set_interval_exact(&hw, SNDRV_PCM_HW_PARAM_RATE, 48000);
+    hw.rmask = 0xFFFFFFFFU;
 
-    if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_HW_PARAMS, hw) < 0) {
-        fprintf(stderr, "HW_PARAMS failed: %s\n", strerror(errno));
+    if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hw) < 0) {
+        perror("HW_PARAMS failed");
         close(pcm_fd);
         set_switches(ctl_fd, 0);
         close(ctl_fd);
-        return 3;
+        return 1;
     }
 
-    uint32_t period_sz = *(uint32_t *)(hw + 260 + 5 * 12);
-    uint32_t buf_sz = *(uint32_t *)(hw + 260 + 9 * 12);
-    if (period_sz == 0) period_sz = 960;
-    if (buf_sz == 0) buf_sz = 7680;
+    snd_pcm_uframes_t period_size = hw.intervals[SNDRV_PCM_HW_PARAM_PERIOD_SIZE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
+    snd_pcm_uframes_t buffer_size = hw.intervals[SNDRV_PCM_HW_PARAM_BUFFER_SIZE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
 
-    uint8_t sw[136];
-    memset(sw, 0, sizeof(sw));
-    *(uint32_t *)(sw + 0) = 1;           /* tstamp_mode */
-    *(uint64_t *)(sw + 8) = period_sz;   /* period_step */
-    *(uint64_t *)(sw + 24) = 1;          /* avail_min */
-    *(uint64_t *)(sw + 32) = 1;          /* start_threshold */
-    *(uint64_t *)(sw + 40) = buf_sz;     /* stop_threshold */
-    *(uint64_t *)(sw + 48) = buf_sz;     /* silence_threshold */
+    struct snd_pcm_sw_params sw;
+    memset(&sw, 0, sizeof(sw));
+    sw.tstamp_mode = 1;
+    sw.period_step = 1;
+    sw.avail_min = 1;
+    sw.start_threshold = 1;
+    sw.stop_threshold = buffer_size;
+    sw.silence_threshold = 0;
+    sw.silence_size = 0;
+    sw.boundary = buffer_size;
 
-    if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_SW_PARAMS, sw) < 0) {
-        fprintf(stderr, "SW_PARAMS failed: %s\n", strerror(errno));
+    if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_SW_PARAMS, &sw) < 0) {
+        perror("SW_PARAMS failed");
         close(pcm_fd);
         set_switches(ctl_fd, 0);
         close(ctl_fd);
-        return 4;
+        return 1;
     }
 
-    if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_PREPARE) < 0 ||
-        ioctl(pcm_fd, SNDRV_PCM_IOCTL_START) < 0) {
-        fprintf(stderr, "PREPARE/START failed: %s\n", strerror(errno));
+    if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_PREPARE) < 0) {
+        perror("PREPARE failed");
         close(pcm_fd);
         set_switches(ctl_fd, 0);
         close(ctl_fd);
-        return 5;
+        return 1;
     }
 
-    size_t buf_bytes = (size_t)period_sz * 4;
-    uint8_t *pcm_buf = (uint8_t *)malloc(buf_bytes);
-    if (!pcm_buf) {
+    if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_START) < 0) {
+        perror("START failed");
+        close(pcm_fd);
+        set_switches(ctl_fd, 0);
+        close(ctl_fd);
+        return 1;
+    }
+
+    snd_pcm_uframes_t chunk_frames = (period_size > 0 && period_size <= 960) ? period_size : 960;
+    size_t buf_bytes = chunk_frames * 4;
+    int16_t *buf = (int16_t *)malloc(buf_bytes);
+    if (!buf) {
+        perror("malloc failed");
         ioctl(pcm_fd, SNDRV_PCM_IOCTL_DROP);
         close(pcm_fd);
         set_switches(ctl_fd, 0);
         close(ctl_fd);
-        return 6;
+        return 1;
     }
 
     while (g_running) {
         struct snd_xferi xferi;
         memset(&xferi, 0, sizeof(xferi));
-        xferi.buf = pcm_buf;
-        xferi.frames = period_sz;
+        xferi.buf = buf;
+        xferi.frames = chunk_frames;
 
         if (ioctl(pcm_fd, SNDRV_PCM_IOCTL_READI_FRAMES, &xferi) < 0) {
             if (errno == EPIPE) {
@@ -163,24 +268,21 @@ int main(void) {
             if (errno == EINTR) {
                 continue;
             }
+            perror("READI_FRAMES failed");
             break;
         }
 
         if (xferi.result > 0) {
-            size_t to_write = (size_t)xferi.result * 4;
-            size_t written = 0;
-            while (written < to_write) {
-                ssize_t w = write(STDOUT_FILENO, pcm_buf + written, to_write - written);
-                if (w <= 0) {
-                    g_running = 0;
-                    break;
-                }
-                written += (size_t)w;
+            size_t bytes_to_write = (size_t)xferi.result * 4;
+            size_t written = fwrite(buf, 1, bytes_to_write, stdout);
+            fflush(stdout);
+            if (written < bytes_to_write) {
+                break;
             }
         }
     }
 
-    free(pcm_buf);
+    free(buf);
     ioctl(pcm_fd, SNDRV_PCM_IOCTL_DROP);
     close(pcm_fd);
     set_switches(ctl_fd, 0);
