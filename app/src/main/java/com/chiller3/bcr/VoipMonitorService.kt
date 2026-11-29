@@ -76,6 +76,9 @@ class VoipMonitorService : Service(), RecorderThread.OnRecordingCompletedListene
             stopSelf()
             return
         }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            audioManager.registerAudioRecordingCallback(recordingCallback, handler)
+        }
 
         handler.post(checkRunnable)
     }
@@ -146,6 +149,11 @@ class VoipMonitorService : Service(), RecorderThread.OnRecordingCompletedListene
     }
 
     override fun onDestroy() {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            try {
+                audioManager.unregisterAudioRecordingCallback(recordingCallback)
+            } catch (_: Exception) {}
+        }
         handler.removeCallbacks(checkRunnable)
         activeRecorder?.cancel()
         activeRecorder = null
