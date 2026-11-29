@@ -558,7 +558,8 @@ class RecorderThread(
                 ?: zip.getEntry("lib/armeabi-v7a/libmtkcap.so")
                 ?: throw IllegalStateException("libmtkcap.so not found in $nativeDir or inside APK ($apkPath)")
 
-            if (!outFile.exists() || outFile.length() != entry.size) {
+            if (!outFile.exists() || outFile.length() != entry.size || outFile.lastModified() < File(apkPath).lastModified()) {
+
                 val tmpFile = File(context.filesDir, "mtkcap.tmp")
                 zip.getInputStream(entry).use { input ->
                     FileOutputStream(tmpFile).use { output ->
