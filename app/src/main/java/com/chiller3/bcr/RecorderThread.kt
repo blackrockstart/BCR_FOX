@@ -5,7 +5,8 @@
 
 package com.chiller3.bcr
 
-import android.system.Os
+import java.io.FileOutputStream
+import java.io.IOException
 import java.util.zip.ZipFile
 import android.annotation.SuppressLint
 import android.content.Context
@@ -588,7 +589,7 @@ class RecorderThread(
     private fun recordVoipAlsaUntilCancelled(pfd: ParcelFileDescriptor): RecordingInfo {
         AndroidProcess.setThreadPriority(AndroidProcess.THREAD_PRIORITY_URGENT_AUDIO)
 
-        val helperPath = findMtkCapBinary()
+        val helperPath = findMtkCapBinary().absolutePath
         Log.i(tag, "Starting direct ALSA VoIP capture via root helper: $helperPath")
 
         val process = ProcessBuilder("su", "-c", helperPath)
