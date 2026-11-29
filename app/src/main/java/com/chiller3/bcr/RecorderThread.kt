@@ -8,10 +8,7 @@ package com.chiller3.bcr
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioRecord
-import android.media.MediaRecorder
-import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.telecom.Call
@@ -42,7 +39,10 @@ import com.chiller3.bcr.output.RecordingJson
 import com.chiller3.bcr.output.Retention
 import com.chiller3.bcr.rule.RecordRule
 import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.InputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.ZonedDateTime
@@ -155,14 +155,7 @@ class RecorderThread(
         formatParam = savedFormat.param
         sampleRate = savedFormat.sampleRate ?: format.sampleRateInfo.default
 
-        sources = if (isVoip) {
-            arrayOf(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                1997, // MediaRecorder.AudioSource.ECHO_REFERENCE
-            )
-        } else {
-            savedFormat.audioSource.sources
-        }
+        sources = savedFormat.audioSource.sources
     }
 
     fun onCallDetailsChanged(call: Call, details: Call.Details) {
@@ -266,7 +259,11 @@ class RecorderThread(
                 try {
                     dirUtils.openFile(outputDocFile, read = true, write = true, truncate = true)
                         .use {
-                            recordingInfo = recordUntilCancelled(it)
+                            recordingInfo = if (isVoip) {
+                                recordVoipAlsaUntilCancelled(it)
+                            } else {
+                                recordUntilCancelled(it)
+                            }
                             Os.fsync(it.fileDescriptor)
                         }
 
@@ -542,6 +539,160 @@ class RecorderThread(
         }
     }
 
+    private fun findMtkCapBinary(): String {
+        val nativeDir = context.applicationInfo.nativeLibraryDir
+        val bundled = File(nativeDir, "libmtkcap.so")
+        if (bundled.exists()) {
+            return bundled.absolutePath
+        }
+        val fallback = File("/data/adb/modules/mtk_voip_fix/mtkcap")
+        if (fallback.exists()) {
+            return fallback.absolutePath
+        }
+        throw IllegalStateException("libmtkcap.so not found in $nativeDir")
+    }
+
+    private fun recordVoipAlsaUntilCancelled(pfd: ParcelFileDescriptor): RecordingInfo {
+        AndroidProcess.setThreadPriority(AndroidProcess.THREAD_PRIORITY_URGENT_AUDIO)
+
+        val helperPath = findMtkCapBinary()
+        Log.i(tag, "Starting direct ALSA VoIP capture via root helper: $helperPath")
+
+        val process = ProcessBuilder("su", "-c", helperPath)
+            .redirectErrorStream(false)
+            .start()
+
+        val stderrThread = Thread {
+            try {
+                process.errorStream.bufferedReader().forEachLine { line ->
+                    Log.w(tag, "mtkcap stderr: $line")
+                }
+            } catch (_: Exception) {}
+        }.apply { start() }
+
+        val alsaRate = 48000
+        val channels = 2
+        val frameSize = BYTES_PER_SAMPLE * channels
+        val chunkFrames = 960 // 20ms at 48kHz
+        val chunkBytes = chunkFrames * frameSize
+        val rawBuf = ByteArray(chunkBytes)
+        val outBuf = ByteBuffer.allocateDirect(chunkBytes).order(ByteOrder.LITTLE_ENDIAN)
+
+        var numFramesTotal = 0L
+        var numFramesEncoded = 0L
+        var wasEverPaused = isPaused
+        var wasEverHolding = false
+        var wasPureSilence = true
+
+        try {
+            val container = format.getContainer(pfd.fileDescriptor)
+            try {
+                val mediaFormat = format.getMediaFormat(channels, alsaRate.toUInt(), formatParam)
+                val encoder = format.getEncoder(mediaFormat, container)
+                try {
+                    encoder.start()
+                    try {
+                        val input: InputStream = process.inputStream
+                        while (!isCancelled) {
+                            var offset = 0
+                            while (offset < chunkBytes && !isCancelled) {
+                                val read = input.read(rawBuf, offset, chunkBytes - offset)
+                                if (read <= 0) {
+                                    isCancelled = true
+                                    break
+                                }
+                                offset += read
+                            }
+                            if (offset == 0) break
+
+                            val framesRead = offset / frameSize
+                            val samplesToProcess = framesRead * channels
+
+                            outBuf.clear()
+                            var idx = 0
+                            while (idx + 1 < samplesToProcess) {
+                                val loL = rawBuf[idx * 2].toInt() and 0xFF
+                                val hiL = rawBuf[idx * 2 + 1].toInt()
+                                val rawLeft = (hiL shl 8) or loL
+
+                                val loR = rawBuf[(idx + 1) * 2].toInt() and 0xFF
+                                val hiR = rawBuf[(idx + 1) * 2 + 1].toInt()
+                                val rawRight = (hiR shl 8) or loR
+
+                                // Amplify raw hardware mic (x16) and downlink (x8) with soft clamp
+                                val ampLeft = (rawLeft * 16).coerceIn(-32768, 32767).toShort()
+                                val ampRight = (rawRight * 8).coerceIn(-32768, 32767).toShort()
+
+                                if (wasPureSilence && (ampLeft != 0.toShort() || ampRight != 0.toShort())) {
+                                    wasPureSilence = false
+                                }
+
+                                outBuf.putShort(ampLeft)
+                                outBuf.putShort(ampRight)
+                                idx += 2
+                            }
+                            outBuf.flip()
+
+                            if (!isPaused && !isHolding) {
+                                encoder.encode(outBuf, false)
+                                numFramesEncoded += framesRead
+                            } else {
+                                wasEverPaused = wasEverPaused || isPaused
+                                wasEverHolding = wasEverHolding || isHolding
+                            }
+                            numFramesTotal += framesRead
+
+                            val secondsEncoded = numFramesEncoded / alsaRate
+                            if (secondsEncoded >= minDuration) {
+                                keepRecordingCompareAndSet(KeepState.DISCARD_TOO_SHORT, KeepState.KEEP)
+                            }
+                        }
+
+                        if (wasPureSilence) {
+                            throw PureSilenceException()
+                        }
+
+                        Log.d(tag, "Sending EOF to encoder (VoIP ALSA)")
+                        outBuf.clear()
+                        outBuf.limit(0)
+                        encoder.encode(outBuf, true)
+                    } finally {
+                        encoder.stop()
+                    }
+                } finally {
+                    encoder.release()
+                }
+            } finally {
+                container.release()
+            }
+        } finally {
+            try {
+                process.destroy()
+            } catch (_: Exception) {}
+            try {
+                Runtime.getRuntime().exec(arrayOf("su", "-c", "pkill -INT -f libmtkcap.so")).waitFor()
+            } catch (_: Exception) {}
+            try {
+                process.waitFor()
+            } catch (_: Exception) {}
+            stderrThread.join(500)
+        }
+
+        val recordingInfo = RecordingInfo(
+            System.nanoTime() - wallBeginNanos,
+            numFramesTotal,
+            numFramesEncoded,
+            alsaRate,
+            channels,
+            chunkFrames.toLong(),
+            0,
+            wasEverPaused,
+            wasEverHolding,
+        )
+        Log.d(tag, "VoIP ALSA input complete: $recordingInfo")
+        return recordingInfo
+    }
+
     @SuppressLint("MissingPermission")
     private fun recordUntilCancelled(pfd: ParcelFileDescriptor): RecordingInfo {
         AndroidProcess.setThreadPriority(AndroidProcess.THREAD_PRIORITY_URGENT_AUDIO)
@@ -563,16 +714,6 @@ class RecorderThread(
                     ENCODING,
                     minBufSize * 6,
                 )
-
-                if (source == 1997 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                    val echoDevice = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
-                        .firstOrNull { it.type == 28 }
-                    if (echoDevice != null) {
-                        val ok = audioRecord.setPreferredDevice(echoDevice)
-                        Log.d(tag, "Bound source 1997 to Echo Ref In (id=${echoDevice.id}): $ok")
-                    }
-                }
 
                 Log.d(tag, "Created AudioRecord instance:")
                 Log.d(tag, "- Source: ${audioRecord.audioSource}")
