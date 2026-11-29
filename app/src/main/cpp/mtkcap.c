@@ -27,8 +27,6 @@ struct snd_mask {
 #define SNDRV_PCM_HW_PARAM_ACCESS      0
 #define SNDRV_PCM_HW_PARAM_FORMAT      1
 #define SNDRV_PCM_HW_PARAM_SUBFORMAT   2
-#define SNDRV_PCM_HW_PARAM_FIRST_MASK  0
-#define SNDRV_PCM_HW_PARAM_LAST_MASK   2
 
 #define SNDRV_PCM_HW_PARAM_SAMPLE_BITS 8
 #define SNDRV_PCM_HW_PARAM_FRAME_BITS  9
@@ -43,11 +41,10 @@ struct snd_mask {
 #define SNDRV_PCM_HW_PARAM_BUFFER_BYTES 18
 #define SNDRV_PCM_HW_PARAM_TICK_TIME   19
 #define SNDRV_PCM_HW_PARAM_FIRST_INTERVAL 8
-#define SNDRV_PCM_HW_PARAM_LAST_INTERVAL  19
 
 struct snd_pcm_hw_params {
     unsigned int flags;
-    struct snd_mask masks[8];
+    struct snd_mask masks[3];
     struct snd_mask mres[5];
     struct snd_interval intervals[12];
     struct snd_interval ires[9];
@@ -83,36 +80,13 @@ struct snd_xferi {
     snd_pcm_uframes_t frames;
 };
 
-struct snd_ctl_elem_id {
-    unsigned int numid;
-    int iface;
-    unsigned int device;
-    unsigned int subdevice;
-    unsigned char name[44];
-    unsigned int index;
-};
-
-struct snd_ctl_elem_value {
-    struct snd_ctl_elem_id id;
-    unsigned int indirect:1;
-    union {
-        union {
-            long value[128];
-            long *value_ptr;
-        } integer;
-        unsigned char reserved[1024];
-    } value;
-    unsigned char reserved[128];
-};
-
-#define SNDRV_CTL_IOCTL_ELEM_WRITE _IOWR('U', 0x13, struct snd_ctl_elem_value)
-
-#define SNDRV_PCM_IOCTL_HW_PARAMS    _IOWR('A', 0x11, struct snd_pcm_hw_params)
-#define SNDRV_PCM_IOCTL_SW_PARAMS    _IOWR('A', 0x13, struct snd_pcm_sw_params)
-#define SNDRV_PCM_IOCTL_PREPARE      _IO('A', 0x40)
-#define SNDRV_PCM_IOCTL_START        _IO('A', 0x42)
-#define SNDRV_PCM_IOCTL_DROP         _IO('A', 0x43)
-#define SNDRV_PCM_IOCTL_READI_FRAMES _IOR('A', 0x51, struct snd_xferi)
+#define SNDRV_CTL_IOCTL_ELEM_WRITE   0xc4c85513U
+#define SNDRV_PCM_IOCTL_HW_PARAMS    0xc2604111U
+#define SNDRV_PCM_IOCTL_SW_PARAMS    0xc0884113U
+#define SNDRV_PCM_IOCTL_PREPARE      0x00004140U
+#define SNDRV_PCM_IOCTL_START        0x00004142U
+#define SNDRV_PCM_IOCTL_DROP         0x00004143U
+#define SNDRV_PCM_IOCTL_READI_FRAMES 0x80184151U
 
 static volatile sig_atomic_t g_running = 1;
 
@@ -122,23 +96,15 @@ static void handle_sig(int sig) {
 }
 
 static void set_ctl_bool(int ctl_fd, unsigned int numid, int val) {
-    struct snd_ctl_elem_value elem;
-    memset(&elem, 0, sizeof(elem));
-    elem.id.numid = numid;
-    elem.value.integer.value[0] = val ? 1 : 0;
-    if (ioctl(ctl_fd, SNDRV_CTL_IOCTL_ELEM_WRITE, &elem) < 0) {
+    uint8_t buf[1224];
+    memset(buf, 0, sizeof(buf));
+    *(uint32_t *)(buf + 0) = numid;
+    *(int64_t *)(buf + 72) = val ? 1 : 0;
+    if (ioctl(ctl_fd, SNDRV_CTL_IOCTL_ELEM_WRITE, buf) < 0) {
         fprintf(stderr, "Failed to set switch %u to %d: %s\n", numid, val, strerror(errno));
     }
 }
 
-/*
- * Switch IDs for MediaTek MT6768 (Redmi 9):
- * 53: UL4_CH1 ADDA_UL_CH1 (Mic -> Left channel)
- * 60: UL4_CH2 DL1_CH2     (Downlink 1 -> Right channel)
- * 61: UL4_CH2 DL12_CH2    (Downlink 12 -> Right channel)
- * 62: UL4_CH2 DL2_CH2     (Downlink 2 -> Right channel)
- * 63: UL4_CH2 DL3_CH2     (Downlink 3 -> Right channel)
- */
 static const unsigned int SWITCHES[] = {53, 60, 61, 62, 63};
 static const size_t NUM_SWITCHES = sizeof(SWITCHES) / sizeof(SWITCHES[0]);
 
@@ -181,12 +147,15 @@ int main(void) {
 
     struct snd_pcm_hw_params hw;
     memset(&hw, 0, sizeof(hw));
-    for (int m = 0; m < 8; m++) {
+    for (int m = 0; m < 3; m++) {
         hw.masks[m].bits[0] = 0xFFFFFFFFU;
     }
-    hw.masks[SNDRV_PCM_HW_PARAM_ACCESS].bits[0] = (1U << 3);    // SNDRV_PCM_ACCESS_RW_INTERLEAVED
-    hw.masks[SNDRV_PCM_HW_PARAM_FORMAT].bits[0] = (1U << 2);    // SNDRV_PCM_FORMAT_S16_LE
-    hw.masks[SNDRV_PCM_HW_PARAM_SUBFORMAT].bits[0] = (1U << 0); // SNDRV_PCM_SUBFORMAT_STD
+    for (int m = 0; m < 5; m++) {
+        hw.mres[m].bits[0] = 0xFFFFFFFFU;
+    }
+    hw.masks[SNDRV_PCM_HW_PARAM_ACCESS].bits[0] = (1U << 3);
+    hw.masks[SNDRV_PCM_HW_PARAM_FORMAT].bits[0] = (1U << 2);
+    hw.masks[SNDRV_PCM_HW_PARAM_SUBFORMAT].bits[0] = (1U << 0);
 
     for (int i = 0; i < 12; i++) {
         hw.intervals[i].min = 0;
