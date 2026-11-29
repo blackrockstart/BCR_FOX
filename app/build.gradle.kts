@@ -132,10 +132,10 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField("String", "PROJECT_URL_AT_COMMIT",
-            ""${projectUrl}/tree/${gitVersionTriple.third.name}"")
+            "\"${projectUrl}/tree/${gitVersionTriple.third.name}\"")
 
         buildConfigField("String", "PROVIDER_AUTHORITY",
-            "APPLICATION_ID + ".provider"")
+            "APPLICATION_ID + \".provider\"")
         resValue("string", "provider_authority", "$applicationId.provider")
     }
     androidResources {
@@ -187,6 +187,7 @@ android {
             useLegacyPackaging = true
         }
     }
+
 }
 
 androidComponents.onVariants { variant ->
@@ -288,8 +289,7 @@ androidComponents.onVariants { variant ->
             }
 
             outputFile.get().asFile.writeText(
-                props.map { "${it.key}=${it.value}" }.joinToString("
-"))
+                props.map { "${it.key}=${it.value}" }.joinToString("\n"))
         }
     }
 
@@ -467,8 +467,8 @@ fun checkBrackets(line: String) {
 
 fun updateChangelogLinks(baseUrl: String) {
     val file = File(rootDir, "CHANGELOG.md")
-    val regexStandaloneLink = Regex("\[([^\]]+)\](?![\(\[])")
-    val regexAutoLink = Regex("(Issue|PR) #(\d+)(?: @([\w-]+))?")
+    val regexStandaloneLink = Regex("\\[([^\\]]+)\\](?![\\(\\[])")
+    val regexAutoLink = Regex("(Issue|PR) #(\\d+)(?: @([\\w-]+))?")
     val links = hashMapOf<LinkRef, String>()
     var skipRemaining = false
     val changelog = mutableListOf<String>()
@@ -524,8 +524,7 @@ fun updateChangelogLinks(baseUrl: String) {
 
     changelog.add("")
 
-    file.writeText(changelog.joinToString("
-"))
+    file.writeText(changelog.joinToString("\n"))
 }
 
 fun updateChangelog(version: String?, replaceFirst: Boolean) {
@@ -548,14 +547,12 @@ fun updateChangelog(version: String?, replaceFirst: Boolean) {
         }
     }
 
-    file.writeText(changelog.joinToString("
-"))
+    file.writeText(changelog.joinToString("\n"))
 }
 
 fun updateMagiskChangelog(gitRef: String) {
     File(projectDir, "magisk/updates/release/changelog.txt")
-        .writeText("The changelog can be found at: [`CHANGELOG.md`]($projectUrl/blob/$gitRef/CHANGELOG.md).
-")
+        .writeText("The changelog can be found at: [`CHANGELOG.md`]($projectUrl/blob/$gitRef/CHANGELOG.md).\n")
 }
 
 tasks.register("changelogUpdateLinks") {
