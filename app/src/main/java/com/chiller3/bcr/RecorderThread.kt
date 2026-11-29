@@ -155,8 +155,8 @@ class RecorderThread(
 
         sources = if (isVoip) {
             arrayOf(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                 MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.REMOTE_SUBMIX,
             )
         } else {
             savedFormat.audioSource.sources
